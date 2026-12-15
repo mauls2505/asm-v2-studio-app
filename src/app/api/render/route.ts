@@ -36,6 +36,68 @@ async function collectPublicAssetsBase64(publicDir: string): Promise<Record<stri
   return result;
 }
 
+export async function GET(req: NextRequest) {
+  try {
+    const cfg = getInstaBoxConfig();
+    if (!cfg.renderUrl) {
+      return NextResponse.json({ error: 'INSTABOX_RENDER_URL belum diatur.' }, { status: 503 });
+    }
+
+    const jobId = req.nextUrl.searchParams.get('jobId') || '';
+    const download = req.nextUrl.searchParams.get('download') === '1';
+    if (!jobId) {
+      return NextResponse.json({ error: 'jobId wajib diisi.' }, { status: 400 });
+    }
+
+    const target = download
+      ? `${cfg.renderUrl}/render/download?jobId=${encodeURIComponent(jobId)}`
+      : `${cfg.renderUrl}/render/status?jobId=${encodeURIComponent(jobId)}`;
+
+    const upstream = await fetch(target, {
+      headers: buildInstaBoxHeaders(cfg.renderApiKey, cfg.edgeToken),
+      cache: 'no-store',
+    });
+
+    if (!upstream.ok) {
+      const errText = await upstream.text();
+      let errJson: { error?: string; detail?: string } | null = null;
+      try {
+        errJson = JSON.parse(errText);
+      } catch {
+        errJson = null;
+      }
+      return NextResponse.json(
+        {
+          error:
+            errJson?.error ??
+            errJson?.detail ??
+            `InstaBox Render Worker mengembalikan HTTP ${upstream.status}`,
+        },
+        { status: upstream.status }
+      );
+    }
+
+    if (download) {
+      const mp4Buffer = await upstream.arrayBuffer();
+      const disp = upstream.headers.get('content-disposition') || 'attachment; filename="asm-video.mp4"';
+      return new NextResponse(mp4Buffer, {
+        headers: {
+          'Content-Type': 'video/mp4',
+          'Content-Disposition': disp,
+        },
+      });
+    }
+
+    const data = await upstream.json();
+    return NextResponse.json(data);
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : 'Gagal memeriksa status render.' },
+      { status: 500 }
+    );
+  }
+}
+
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
@@ -51,7 +113,7 @@ export async function POST(req: NextRequest) {
     const workDir = path.join(getWorkspaceRoot(), workspaceId);
     const publicDir = path.join(workDir, 'public');
 
-    // Mode Hybrid: Delegasikan render MP4 ke worker InstaBox
+    // Mode Hybrid: Delegasikan render MP4 secara async ke worker InstaBox (hindari timeout 502)
     if (cfg.renderUrl) {
       const publicAssets = await collectPublicAssetsBase64(publicDir);
       const upstream = await fetch(`${cfg.renderUrl}/render`, {
@@ -64,6 +126,7 @@ export async function POST(req: NextRequest) {
           workspaceId,
           quality,
           publicAssets,
+          async: true,
         }),
       });
 
@@ -86,6 +149,12 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      const contentType = upstream.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        const jobData = await upstream.json();
+        return NextResponse.json(jobData, { status: 202 });
+      }
+
       const mp4Buffer = await upstream.arrayBuffer();
       return new NextResponse(mp4Buffer, {
         headers: {
@@ -95,7 +164,6 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // Jika berjalan di Vercel tanpa INSTABOX_RENDER_URL
     if (process.env.VERCEL) {
       return NextResponse.json(
         {
@@ -106,7 +174,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Mode Lokal Fallback (non-Vercel)
     await fs.mkdir(workDir, { recursive: true });
     const outPath = path.join(workDir, `render-${quality}.mp4`);
 

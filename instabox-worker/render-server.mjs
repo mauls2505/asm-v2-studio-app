@@ -13,9 +13,9 @@ const PORT = Number(process.env.PORT || 39525);
 const API_KEY = process.env.INSTABOX_RENDER_API_KEY?.trim() || '';
 
 let cachedBundleLocation = null;
+const jobs = new Map();
 
 async function getBundleLocation(publicDir) {
-  // If custom public assets exist, bundle with that publicDir; otherwise reuse base bundle
   if (publicDir) {
     return bundle({
       entryPoint: path.join(APP_ROOT, 'src/remotion/index.ts'),
@@ -53,10 +53,57 @@ async function readJsonBody(req) {
   return JSON.parse(Buffer.concat(chunks).toString('utf-8'));
 }
 
-const server = http.createServer(async (req, res) => {
-  const url = req.url?.split('?')[0] || '/';
+async function executeRender(jobDir, project, quality, publicAssets) {
+  const publicDir = path.join(jobDir, 'public');
+  const assetEntries = Object.entries(publicAssets);
+  let hasPublicDir = false;
 
-  if (req.method === 'GET' && url === '/health') {
+  if (assetEntries.length > 0) {
+    await fs.mkdir(publicDir, { recursive: true });
+    for (const [relPath, b64] of assetEntries) {
+      if (typeof b64 !== 'string') continue;
+      const safeRel = path.posix.normalize(relPath).replace(/^(\.\.(\/|$))+/, '');
+      const dest = path.join(publicDir, safeRel);
+      await fs.mkdir(path.dirname(dest), { recursive: true });
+      await fs.writeFile(dest, Buffer.from(b64, 'base64'));
+    }
+    hasPublicDir = true;
+  } else {
+    await fs.mkdir(jobDir, { recursive: true });
+  }
+
+  const bundleLocation = await getBundleLocation(hasPublicDir ? publicDir : null);
+  const scale = quality === 'preview' ? 0.5 : 1;
+  const inputProps = { project, showCaptions: true, showSafeZone: false };
+
+  const composition = await selectComposition({
+    serveUrl: bundleLocation,
+    id: 'AsmProject',
+    inputProps,
+  });
+
+  const outPath = path.join(jobDir, `render-${quality}.mp4`);
+  await renderMedia({
+    composition: {
+      ...composition,
+      width: Math.round(project.width * scale),
+      height: Math.round(project.height * scale),
+    },
+    serveUrl: bundleLocation,
+    codec: 'h264',
+    audioCodec: 'aac',
+    outputLocation: outPath,
+    inputProps,
+  });
+
+  return outPath;
+}
+
+const server = http.createServer(async (req, res) => {
+  const parsedUrl = new URL(req.url || '/', `http://127.0.0.1:${PORT}`);
+  const pathname = parsedUrl.pathname;
+
+  if (req.method === 'GET' && pathname === '/health') {
     if (!isAuthorized(req)) {
       return sendJson(res, 404, { error: 'Not found' });
     }
@@ -67,7 +114,41 @@ const server = http.createServer(async (req, res) => {
     });
   }
 
-  if (req.method === 'POST' && url === '/render') {
+  if (req.method === 'GET' && pathname === '/render/status') {
+    if (!isAuthorized(req)) return sendJson(res, 401, { error: 'Unauthorized' });
+    const jobId = parsedUrl.searchParams.get('jobId') || '';
+    const job = jobs.get(jobId);
+    if (!job) return sendJson(res, 404, { error: 'Job render tidak ditemukan.' });
+    return sendJson(res, 200, {
+      jobId,
+      status: job.status,
+      error: job.error || null,
+    });
+  }
+
+  if (req.method === 'GET' && pathname === '/render/download') {
+    if (!isAuthorized(req)) return sendJson(res, 401, { error: 'Unauthorized' });
+    const jobId = parsedUrl.searchParams.get('jobId') || '';
+    const job = jobs.get(jobId);
+    if (!job || job.status !== 'done' || !job.outPath) {
+      return sendJson(res, 404, { error: 'File hasil render belum siap atau tidak ditemukan.' });
+    }
+    try {
+      const mp4Buffer = await fs.readFile(job.outPath);
+      res.writeHead(200, {
+        'Content-Type': 'video/mp4',
+        'Content-Disposition': `attachment; filename="${job.filename}"`,
+        'Content-Length': mp4Buffer.length,
+      });
+      res.end(mp4Buffer);
+    } finally {
+      jobs.delete(jobId);
+      await fs.rm(job.jobDir, { recursive: true, force: true }).catch(() => {});
+    }
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === '/render') {
     if (!isAuthorized(req)) {
       return sendJson(res, 401, { error: 'Unauthorized' });
     }
@@ -79,6 +160,7 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const project = body.project;
       const quality = body.quality === 'final' ? 'final' : 'preview';
+      const isAsync = body.async === true;
       const publicAssets = body.publicAssets && typeof body.publicAssets === 'object'
         ? body.publicAssets
         : {};
@@ -87,61 +169,41 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, { error: 'project payload wajib diisi.' });
       }
 
-      const publicDir = path.join(jobDir, 'public');
-      const assetEntries = Object.entries(publicAssets);
-      let hasPublicDir = false;
+      const filename = `${project.projectId ?? 'asm-video'}-${quality}.mp4`;
 
-      if (assetEntries.length > 0) {
-        await fs.mkdir(publicDir, { recursive: true });
-        for (const [relPath, b64] of assetEntries) {
-          if (typeof b64 !== 'string') continue;
-          const safeRel = path.posix.normalize(relPath).replace(/^(\.\.(\/|$))+/, '');
-          const dest = path.join(publicDir, safeRel);
-          await fs.mkdir(path.dirname(dest), { recursive: true });
-          await fs.writeFile(dest, Buffer.from(b64, 'base64'));
-        }
-        hasPublicDir = true;
-      } else {
-        await fs.mkdir(jobDir, { recursive: true });
+      if (isAsync) {
+        const job = { status: 'queued', jobDir, filename, outPath: null, error: null };
+        jobs.set(jobId, job);
+
+        (async () => {
+          job.status = 'rendering';
+          try {
+            job.outPath = await executeRender(jobDir, project, quality, publicAssets);
+            job.status = 'done';
+          } catch (err) {
+            job.status = 'error';
+            job.error = err instanceof Error ? err.message : 'Render MP4 di InstaBox gagal.';
+            await fs.rm(jobDir, { recursive: true, force: true }).catch(() => {});
+          }
+        })();
+
+        return sendJson(res, 202, { jobId, status: 'queued' });
       }
 
-      const bundleLocation = await getBundleLocation(hasPublicDir ? publicDir : null);
-      const scale = quality === 'preview' ? 0.5 : 1;
-      const inputProps = { project, showCaptions: true, showSafeZone: false };
-
-      const composition = await selectComposition({
-        serveUrl: bundleLocation,
-        id: 'AsmProject',
-        inputProps,
-      });
-
-      const outPath = path.join(jobDir, `render-${quality}.mp4`);
-      await renderMedia({
-        composition: {
-          ...composition,
-          width: Math.round(project.width * scale),
-          height: Math.round(project.height * scale),
-        },
-        serveUrl: bundleLocation,
-        codec: 'h264',
-        audioCodec: 'aac',
-        outputLocation: outPath,
-        inputProps,
-      });
-
+      const outPath = await executeRender(jobDir, project, quality, publicAssets);
       const mp4Buffer = await fs.readFile(outPath);
       res.writeHead(200, {
         'Content-Type': 'video/mp4',
-        'Content-Disposition': `attachment; filename="${project.projectId ?? 'asm-video'}-${quality}.mp4"`,
+        'Content-Disposition': `attachment; filename="${filename}"`,
         'Content-Length': mp4Buffer.length,
       });
       res.end(mp4Buffer);
+      await fs.rm(jobDir, { recursive: true, force: true }).catch(() => {});
     } catch (err) {
+      await fs.rm(jobDir, { recursive: true, force: true }).catch(() => {});
       sendJson(res, 500, {
         error: err instanceof Error ? err.message : 'Render MP4 di InstaBox gagal.',
       });
-    } finally {
-      await fs.rm(jobDir, { recursive: true, force: true }).catch(() => {});
     }
     return;
   }

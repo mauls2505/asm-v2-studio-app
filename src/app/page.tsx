@@ -143,8 +143,32 @@ export default function StudioPage() {
         const data = await res.json();
         throw new Error(data.error ?? 'Gagal render MP4');
       }
-      const blob = await res.blob();
-      setMp4Url(URL.createObjectURL(blob));
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        const job = (await res.json()) as { jobId?: string };
+        if (!job.jobId) throw new Error('Job ID render tidak diterima.');
+        while (true) {
+          await new Promise((r) => setTimeout(r, 3000));
+          const stRes = await fetch(`/api/render?jobId=${encodeURIComponent(job.jobId)}`);
+          const stData = (await stRes.json()) as { status?: string; error?: string };
+          if (!stRes.ok || stData.status === 'error') {
+            throw new Error(stData.error ?? 'Render MP4 di InstaBox gagal.');
+          }
+          if (stData.status === 'done') {
+            const dlRes = await fetch(`/api/render?jobId=${encodeURIComponent(job.jobId)}&download=1`);
+            if (!dlRes.ok) {
+              const dlErr = await dlRes.json().catch(() => ({}));
+              throw new Error(dlErr.error ?? 'Gagal mengunduh hasil MP4.');
+            }
+            const blob = await dlRes.blob();
+            setMp4Url(URL.createObjectURL(blob));
+            break;
+          }
+        }
+      } else {
+        const blob = await res.blob();
+        setMp4Url(URL.createObjectURL(blob));
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Terjadi kesalahan render.');
     } finally {
@@ -914,10 +938,42 @@ export default function StudioPage() {
                       value={ttsVoice}
                       onChange={(e) => setTtsVoice(e.target.value)}
                     >
-                      <option value="af_heart">af_heart (Female)</option>
-                      <option value="af_bella">af_bella (Female)</option>
-                      <option value="am_adam">am_adam (Male)</option>
-                      <option value="am_michael">am_michael (Male)</option>
+                      <optgroup label="US Female (11)">
+                        <option value="af_heart">Heart · US Female</option>
+                        <option value="af_alloy">Alloy · US Female</option>
+                        <option value="af_aoede">Aoede · US Female</option>
+                        <option value="af_bella">Bella · US Female</option>
+                        <option value="af_jessica">Jessica · US Female</option>
+                        <option value="af_kore">Kore · US Female</option>
+                        <option value="af_nicole">Nicole · US Female</option>
+                        <option value="af_nova">Nova · US Female</option>
+                        <option value="af_river">River · US Female</option>
+                        <option value="af_sarah">Sarah · US Female</option>
+                        <option value="af_sky">Sky · US Female</option>
+                      </optgroup>
+                      <optgroup label="US Male (9)">
+                        <option value="am_adam">Adam · US Male</option>
+                        <option value="am_echo">Echo · US Male</option>
+                        <option value="am_eric">Eric · US Male</option>
+                        <option value="am_fenrir">Fenrir · US Male</option>
+                        <option value="am_liam">Liam · US Male</option>
+                        <option value="am_michael">Michael · US Male</option>
+                        <option value="am_onyx">Onyx · US Male</option>
+                        <option value="am_puck">Puck · US Male</option>
+                        <option value="am_santa">Santa · US Male</option>
+                      </optgroup>
+                      <optgroup label="UK Female (4)">
+                        <option value="bf_alice">Alice · UK Female</option>
+                        <option value="bf_emma">Emma · UK Female</option>
+                        <option value="bf_isabella">Isabella · UK Female</option>
+                        <option value="bf_lily">Lily · UK Female</option>
+                      </optgroup>
+                      <optgroup label="UK Male (4)">
+                        <option value="bm_daniel">Daniel · UK Male</option>
+                        <option value="bm_fable">Fable · UK Male</option>
+                        <option value="bm_george">George · UK Male</option>
+                        <option value="bm_lewis">Lewis · UK Male</option>
+                      </optgroup>
                     </select>
                   </label>
                   <label style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>

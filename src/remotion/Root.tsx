@@ -7,18 +7,21 @@ export const RemotionRoot: React.FC = () => {
   return (
     <Composition
       id="AsmProject"
-      component={AsmVideo}
+      component={AsmVideo as unknown as React.FC<Record<string, unknown>>}
       durationInFrames={SAMPLE_PROJECT.durationInFrames}
       fps={SAMPLE_PROJECT.fps}
       width={SAMPLE_PROJECT.width}
       height={SAMPLE_PROJECT.height}
-      defaultProps={{ project: SAMPLE_PROJECT } satisfies AsmVideoProps}
-      calculateMetadata={({ props }) => ({
-        durationInFrames: props.project.durationInFrames,
-        fps: props.project.fps,
-        width: props.project.width,
-        height: props.project.height,
-      })}
+      defaultProps={{ project: SAMPLE_PROJECT } as unknown as Record<string, unknown>}
+      calculateMetadata={({ props }) => {
+        const p = props as unknown as AsmVideoProps;
+        return {
+          durationInFrames: p.project.durationInFrames,
+          fps: p.project.fps,
+          width: p.project.width,
+          height: p.project.height,
+        };
+      }}
     />
   );
 };

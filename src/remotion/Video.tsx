@@ -7,14 +7,31 @@ const smoothstep = (u: number) => u * u * (3 - 2 * u);
 
 export interface AsmVideoProps {
   project: any;
+  assetBaseUrl?: string;
+  showCaptions?: boolean;
+  showSafeZone?: boolean;
 }
 
-export const AsmVideo: React.FC<AsmVideoProps> = ({ project }) => {
+export const AsmVideo: React.FC<AsmVideoProps> = ({
+  project,
+  assetBaseUrl,
+  showCaptions = true,
+  showSafeZone = false,
+}) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
   const time = frame / fps;
 
-  const fontName = project?.captionStyle?.font || 'Inter';
+  const resolveAsset = (src: string) => {
+    const clean = String(src || '').replace(/^\/+/, '');
+    if (assetBaseUrl) {
+      return `${assetBaseUrl.replace(/\/$/, '')}/${clean}`;
+    }
+    return staticFile(clean);
+  };
+
+  const style = project?.captionStyle || project?.subtitleStyle || {};
+  const fontName = style?.font || style?.fontFamily || 'Inter';
   const [fontHandle] = useState(() => delayRender(`Load font ${fontName}`));
 
   useEffect(() => {
@@ -45,7 +62,6 @@ export const AsmVideo: React.FC<AsmVideoProps> = ({ project }) => {
 
   const captions = project?.captions || [];
   const activeCaption = captions.find((c: any) => frame >= c.start_frame && frame < c.end_frame_exclusive);
-  const style = project?.captionStyle || {};
   const preset = style.preset || 'slide';
   const capProg = activeCaption ? clamp01((frame - activeCaption.start_frame) / 6) : 1;
   const capY = preset === 'slide' ? interpolate(capProg, [0, 1], [28, 0]) : 0;
@@ -56,7 +72,7 @@ export const AsmVideo: React.FC<AsmVideoProps> = ({ project }) => {
 
   return (
     <AbsoluteFill style={{ backgroundColor: style.bg || '#182B31', overflow: 'hidden' }}>
-      {project?.audio && <Audio src={staticFile(project.audio)} />}
+      {project?.audio && <Audio src={resolveAsset(project.audio)} />}
 
       {isSpatial ? (
         <SpatialScene project={project} width={width} height={height} />
@@ -74,7 +90,7 @@ export const AsmVideo: React.FC<AsmVideoProps> = ({ project }) => {
             return (
               <img
                 key={`${shot?.id || 'shot'}-${idx}`}
-                src={staticFile(layer.src)}
+                src={resolveAsset(layer.src)}
                 style={{
                   position: 'absolute',
                   left: layer.x ?? 0,
@@ -90,7 +106,21 @@ export const AsmVideo: React.FC<AsmVideoProps> = ({ project }) => {
         </AbsoluteFill>
       )}
 
-      {activeCaption && (
+      {showSafeZone && (
+        <div
+          style={{
+            position: 'absolute',
+            top: style?.safeArea?.top ?? 220,
+            bottom: style?.safeArea?.bottom ?? 420,
+            left: 72,
+            right: style?.safeArea?.right ?? 140,
+            border: '2px dashed rgba(214, 182, 127, 0.7)',
+            pointerEvents: 'none',
+          }}
+        />
+      )}
+
+      {showCaptions && activeCaption && (
         <div
           style={{
             position: 'absolute',

@@ -4,7 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { bundle } from '@remotion/bundler';
-import { renderMedia, selectComposition } from '@remotion/renderer';
+import { getCompositions, renderMedia } from '@remotion/renderer';
 
 const PORT = Number(process.env.PORT || 39525);
 const JOB_TTL_MS = 30 * 60 * 1000;
@@ -99,7 +99,10 @@ const server = http.createServer(async (req, res) => {
         }
 
         const bundleLoc = await getCachedBundle(entryPoint, publicDir, hasher.digest('hex'));
-        const comp = await selectComposition({ serveUrl: bundleLoc, id: body.compositionId || 'AsmProject', inputProps: body.inputProps });
+        const comps = await getCompositions(bundleLoc, { inputProps: body.inputProps });
+        const targetId = body.compositionId || 'AsmProject';
+        const comp = comps.find((c) => c.id === targetId) ?? comps[0];
+        if (!comp) throw new Error('No Remotion composition found in bundle');
         const outMp4 = path.join(tmpWork, 'out.mp4');
         const scale = body.mode === 'preview' ? 0.5 : 1.0;
         await renderMedia({

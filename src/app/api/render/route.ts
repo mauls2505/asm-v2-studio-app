@@ -67,6 +67,7 @@ export async function POST(req: Request) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
+      workspaceId: body.workspaceId || null,
       compositionId: body.compositionId || 'AsmProject',
       mode: body.quality === 'preview' ? 'preview' : 'final',
       inputProps: { project: body.project },

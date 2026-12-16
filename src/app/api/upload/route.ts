@@ -24,6 +24,7 @@ export async function POST(req: NextRequest) {
     await fs.mkdir(targetDir, { recursive: true });
 
     const entryNames: string[] = [];
+    const syncFiles: Record<string, string> = {};
     for (const [relPath, entry] of Object.entries(zip.files)) {
       if (entry.dir) continue;
       const normalized = path.posix.normalize(relPath).replace(/^(\.\.(\/|$))+/, '');
@@ -32,6 +33,13 @@ export async function POST(req: NextRequest) {
       const content = await entry.async('nodebuffer');
       await fs.writeFile(destPath, content);
       entryNames.push(normalized);
+      if (
+        normalized === 'project.json' ||
+        normalized.startsWith('public/') ||
+        normalized.startsWith('src/')
+      ) {
+        syncFiles[normalized] = content.toString('base64');
+      }
     }
 
     const checks: ValidationCheck[] = [];
@@ -89,6 +97,19 @@ export async function POST(req: NextRequest) {
           ? 'Lengkap dengan SHA-256'
           : 'Disarankan menyertakan manifest.json & qc.json',
     });
+
+    const workerUrl = process.env.INSTABOX_RENDER_URL;
+    if (workerUrl) {
+      try {
+        await fetch(`${workerUrl.replace(/\/$/, '')}/workspace/${encodeURIComponent(workspaceId)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ files: syncFiles }),
+        });
+      } catch {
+        // Non-fatal; render route can still fall back to local /tmp if same instance
+      }
+    }
 
     return NextResponse.json({ workspaceId, checks, project });
   } catch (err) {

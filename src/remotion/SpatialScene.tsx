@@ -50,10 +50,11 @@ const ShermanTank3D: React.FC<{
 const Soldier3D: React.FC<{
   position?: [number, number, number];
   rotation?: [number, number, number];
+  scale?: number;
   armsUp?: boolean;
   headBob?: number;
-}> = ({ position = [0, 0, 0], rotation = [0, 0, 0], armsUp = false, headBob = 0 }) => (
-  <group position={position} rotation={rotation}>
+}> = ({ position = [0, 0, 0], rotation = [0, 0, 0], scale = 1, armsUp = false, headBob = 0 }) => (
+  <group position={position} rotation={rotation} scale={scale}>
     {/* Legs */}
     <mesh position={[-0.16, 0.45, 0]}>
       <cylinderGeometry args={[0.1, 0.11, 0.9, 8]} />

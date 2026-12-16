@@ -5,7 +5,11 @@ import { SpatialScene } from './SpatialScene';
 const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
 const smoothstep = (u: number) => u * u * (3 - 2 * u);
 
-export const AsmVideo: React.FC<{ project: any }> = ({ project }) => {
+export interface AsmVideoProps {
+  project: any;
+}
+
+export const AsmVideo: React.FC<AsmVideoProps> = ({ project }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
   const time = frame / fps;

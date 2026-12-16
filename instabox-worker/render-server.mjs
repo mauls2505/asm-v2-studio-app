@@ -8,6 +8,9 @@ import { getCompositions, renderMedia } from '@remotion/renderer';
 
 const PORT = Number(process.env.PORT || 39525);
 const JOB_TTL_MS = 30 * 60 * 1000;
+const WS_ROOT = path.join(os.tmpdir(), 'asm-workspaces');
+fs.mkdirSync(WS_ROOT, { recursive: true });
+
 const jobs = new Map();
 const bundleCache = new Map();
 
@@ -24,14 +27,49 @@ setInterval(() => {
 async function getCachedBundle(entryPoint, publicDir, assetHash) {
   if (bundleCache.has(assetHash)) return bundleCache.get(assetHash);
   const loc = await bundle({ entryPoint, publicDir });
+  console.log('[bundle] publicDir files:', fs.existsSync(publicDir) ? fs.readdirSync(publicDir) : []);
+  if (fs.existsSync(publicDir)) {
+    fs.cpSync(publicDir, path.join(loc, 'public'), { recursive: true, force: true });
+  }
   bundleCache.set(assetHash, loc);
   return loc;
+}
+
+function collectDirBase64(dirPath, baseDir = dirPath) {
+  const out = {};
+  if (!fs.existsSync(dirPath)) return out;
+  for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+    const full = path.join(dirPath, entry.name);
+    if (entry.isDirectory()) {
+      Object.assign(out, collectDirBase64(full, baseDir));
+    } else {
+      out[path.relative(baseDir, full).replace(/\\/g, '/')] = fs.readFileSync(full).toString('base64');
+    }
+  }
+  return out;
 }
 
 const server = http.createServer(async (req, res) => {
   if (req.method === 'GET' && req.url === '/health') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify({ ok: true, jobs: jobs.size }));
+  }
+
+  if (req.method === 'POST' && req.url?.startsWith('/workspace/')) {
+    const wsId = decodeURIComponent(req.url.replace('/workspace/', '').split('?')[0]).replace(/[^a-zA-Z0-9_-]/g, '');
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const wsDir = path.join(WS_ROOT, wsId);
+    fs.mkdirSync(wsDir, { recursive: true });
+    for (const [rel, b64] of Object.entries(body.files || {})) {
+      const safeRel = path.normalize(rel).replace(/^(\.\.(\/|\\|$))+/, '');
+      const dest = path.join(wsDir, safeRel);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, Buffer.from(b64, 'base64'));
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ ok: true, workspaceId: wsId, files: Object.keys(body.files || {}).length }));
   }
 
   if (req.method === 'GET' && req.url?.startsWith('/render/download/')) {
@@ -65,11 +103,29 @@ const server = http.createServer(async (req, res) => {
     (async () => {
       try {
         const tmpWork = fs.mkdtempSync(path.join(os.tmpdir(), 'asm-render-'));
+        const appNodeModules = path.resolve(process.cwd(), 'node_modules');
+        const tmpNodeModules = path.join(tmpWork, 'node_modules');
+        if (fs.existsSync(appNodeModules) && !fs.existsSync(tmpNodeModules)) {
+          fs.symlinkSync(appNodeModules, tmpNodeModules, 'dir');
+        }
         const publicDir = path.join(tmpWork, 'public');
         fs.mkdirSync(publicDir, { recursive: true });
         const hasher = crypto.createHash('sha256');
 
-        for (const [rel, b64] of Object.entries(body.publicAssets || {})) {
+        let publicAssets = body.publicAssets || {};
+        let customSrc = body.customSrc || null;
+        if (Object.keys(publicAssets).length === 0 && body.workspaceId) {
+          const safeId = String(body.workspaceId).replace(/[^a-zA-Z0-9_-]/g, '');
+          const savedWs = path.join(WS_ROOT, safeId);
+          if (fs.existsSync(savedWs)) {
+            publicAssets = collectDirBase64(path.join(savedWs, 'public'));
+            if (!customSrc && fs.existsSync(path.join(savedWs, 'src/index.ts'))) {
+              customSrc = collectDirBase64(path.join(savedWs, 'src'));
+            }
+          }
+        }
+
+        for (const [rel, b64] of Object.entries(publicAssets)) {
           const safeRel = path.normalize(rel).replace(/^(\.\.(\/|\\|$))+/, '');
           const dest = path.join(publicDir, safeRel);
           fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -80,13 +136,13 @@ const server = http.createServer(async (req, res) => {
         }
 
         let entryPoint = body.entryPoint || path.resolve(process.cwd(), 'src/remotion/index.ts');
-        if (body.customSrc && body.customSrc['index.ts']) {
+        if (customSrc && customSrc['index.ts']) {
           const srcDir = path.join(tmpWork, 'src');
           fs.mkdirSync(srcDir, { recursive: true });
           if (body.projectJson) {
             fs.writeFileSync(path.join(tmpWork, 'project.json'), JSON.stringify(body.projectJson, null, 2));
           }
-          for (const [rel, b64] of Object.entries(body.customSrc)) {
+          for (const [rel, b64] of Object.entries(customSrc)) {
             const safeRel = path.normalize(rel).replace(/^(\.\.(\/|\\|$))+/, '');
             const dest = path.join(srcDir, safeRel);
             fs.mkdirSync(path.dirname(dest), { recursive: true });

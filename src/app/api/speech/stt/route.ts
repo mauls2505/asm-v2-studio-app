@@ -1,6 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { buildInstaBoxHeaders, getInstaBoxConfig, parseSrtToCaptionCues } from '@/lib/instabox';
 
+function formatSrtTimestamp(sec: number): string {
+  const msTotal = Math.max(0, Math.round(sec * 1000));
+  const h = Math.floor(msTotal / 3600000);
+  const m = Math.floor((msTotal % 3600000) / 60000);
+  const s = Math.floor((msTotal % 60000) / 1000);
+  const ms = msTotal % 1000;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')},${String(ms).padStart(3, '0')}`;
+}
+
 export async function POST(req: NextRequest) {
   const cfg = getInstaBoxConfig();
   if (!cfg.speechUrl) {
@@ -22,6 +31,7 @@ export async function POST(req: NextRequest) {
 
     const upstreamForm = new FormData();
     upstreamForm.append('file', file, file.name || 'audio.wav');
+    upstreamForm.append('output', 'srt');
 
     const upstream = await fetch(`${cfg.speechUrl}${cfg.speechSttPath}`, {
       method: 'POST',
@@ -50,9 +60,22 @@ export async function POST(req: NextRequest) {
 
     let srt = rawText;
     try {
-      const parsed = JSON.parse(rawText) as { srt?: string; text?: string };
+      const parsed = JSON.parse(rawText) as {
+        srt?: string;
+        text?: string;
+        segments?: Array<{ start?: number; end?: number; text?: string }>;
+      };
       if (typeof parsed.srt === 'string') {
         srt = parsed.srt;
+      } else if (Array.isArray(parsed.segments) && parsed.segments.length > 0) {
+        srt = parsed.segments
+          .filter((seg) => typeof seg.text === 'string' && seg.text.trim())
+          .map((seg, idx) => {
+            const start = formatSrtTimestamp(Number(seg.start) || 0);
+            const end = formatSrtTimestamp(Number(seg.end) || 0);
+            return `${idx + 1}\n${start} --> ${end}\n${(seg.text || '').trim()}`;
+          })
+          .join('\n\n') + '\n';
       } else if (typeof parsed.text === 'string' && !srt.includes('-->')) {
         srt = `1\n00:00:00,000 --> 00:00:05,000\n${parsed.text}\n`;
       }

@@ -236,24 +236,123 @@ export default function StudioPage() {
     refreshInstaBoxHealth();
   }, []);
 
+  function splitTtsChunks(input: string, maxLen = 280): string[] {
+    const clean = input.trim();
+    if (!clean) return [];
+    if (clean.length <= maxLen) return [clean];
+    const sentences = clean.split(/(?<=[.!?\n])\s+/).filter(Boolean);
+    const chunks: string[] = [];
+    let current = '';
+    for (const s of sentences) {
+      if (s.length > maxLen) {
+        if (current) {
+          chunks.push(current);
+          current = '';
+        }
+        const words = s.split(/\s+/);
+        let part = '';
+        for (const w of words) {
+          if (part && part.length + 1 + w.length > maxLen) {
+            chunks.push(part);
+            part = w;
+          } else {
+            part = part ? `${part} ${w}` : w;
+          }
+        }
+        if (part) chunks.push(part);
+        continue;
+      }
+      if (current && current.length + 1 + s.length > maxLen) {
+        chunks.push(current);
+        current = s;
+      } else {
+        current = current ? `${current} ${s}` : s;
+      }
+    }
+    if (current) chunks.push(current);
+    return chunks;
+  }
+
+  function stitchWavBuffers(buffers: ArrayBuffer[]): Blob {
+    if (buffers.length === 1) return new Blob([buffers[0]], { type: 'audio/wav' });
+    let headerPrefix: Uint8Array | null = null;
+    const pcmParts: Uint8Array[] = [];
+    let totalPcmBytes = 0;
+
+    for (const buf of buffers) {
+      const view = new DataView(buf);
+      const bytes = new Uint8Array(buf);
+      let offset = 12;
+      let dataStart = 44;
+      let dataLen = Math.max(0, bytes.length - 44);
+      while (offset + 8 <= bytes.length) {
+        const id = String.fromCharCode(
+          bytes[offset],
+          bytes[offset + 1],
+          bytes[offset + 2],
+          bytes[offset + 3]
+        );
+        const size = view.getUint32(offset + 4, true);
+        if (id === 'data') {
+          dataStart = offset + 8;
+          dataLen = Math.min(size, bytes.length - dataStart);
+          break;
+        }
+        offset += 8 + size + (size % 2);
+      }
+      if (!headerPrefix) {
+        headerPrefix = bytes.slice(0, dataStart);
+      }
+      const pcm = bytes.slice(dataStart, dataStart + dataLen);
+      pcmParts.push(pcm);
+      totalPcmBytes += pcm.length;
+    }
+
+    const prefix = headerPrefix ?? new Uint8Array(44);
+    const out = new Uint8Array(prefix.length + totalPcmBytes);
+    out.set(prefix, 0);
+    let cursor = prefix.length;
+    for (const part of pcmParts) {
+      out.set(part, cursor);
+      cursor += part.length;
+    }
+    const outView = new DataView(out.buffer);
+    outView.setUint32(4, out.length - 8, true);
+    outView.setUint32(prefix.length - 4, totalPcmBytes, true);
+    return new Blob([out], { type: 'audio/wav' });
+  }
+
   async function handleGenerateTts() {
     setTtsLoading(true);
     setSpeechErr(null);
     setSpeechMsg(null);
     try {
-      const res = await fetch('/api/speech/tts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: ttsText, voice: ttsVoice, speed: ttsSpeed }),
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        throw new Error(data.error ?? `Kokoro TTS gagal (HTTP ${res.status})`);
+      const chunks = splitTtsChunks(ttsText, 280);
+      if (chunks.length === 0) throw new Error('Teks naskah VO wajib diisi.');
+      const buffers: ArrayBuffer[] = [];
+      for (let i = 0; i < chunks.length; i++) {
+        if (chunks.length > 1) {
+          setSpeechMsg(`Memproses Kokoro TTS (${i + 1}/${chunks.length})...`);
+        }
+        const res = await fetch('/api/speech/tts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: chunks[i], voice: ttsVoice, speed: ttsSpeed }),
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          throw new Error(data.error ?? `Kokoro TTS gagal (HTTP ${res.status})`);
+        }
+        buffers.push(await res.arrayBuffer());
       }
-      const blob = await res.blob();
+      const blob = stitchWavBuffers(buffers);
       setTtsWavBlob(blob);
       setTtsWavUrl(URL.createObjectURL(blob));
-      setSpeechMsg('Audio VO Kokoro berhasil dibuat.');
+      setSpeechMsg(
+        chunks.length > 1
+          ? `Audio VO Kokoro berhasil dibuat (${chunks.length} bagian digabung utuh).`
+          : 'Audio VO Kokoro berhasil dibuat.'
+      );
     } catch (err) {
       setSpeechErr(err instanceof Error ? err.message : 'Gagal membuat audio TTS.');
     } finally {

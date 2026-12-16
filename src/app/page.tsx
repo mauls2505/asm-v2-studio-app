@@ -359,17 +359,6 @@ export default function StudioPage() {
           >
             {theme === 'dark' ? 'Light Mode' : 'Dark Mode'}
           </button>
-          <button
-            className="btn btn-ghost"
-            onClick={() =>
-              setProject((p) => ({
-                ...p,
-                mode: p.mode === 'spatial' ? '2.5d' : 'spatial',
-              }))
-            }
-          >
-            Mode: {project.mode === 'spatial' ? '3D Spatial' : '2.5D Parallax'}
-          </button>
           <button className="btn btn-ghost" onClick={handleExportProjectJson}>
             Ekspor JSON
           </button>
